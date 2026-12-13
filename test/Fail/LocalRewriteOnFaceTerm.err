@@ -1,0 +1,8 @@
+LocalRewriteOnFaceTerm.agda:19.52-53: error: [UnequalTerms]
+The terms
+  a
+and
+  g i1
+are not equal at type A
+when checking that the expression
+primHComp {φ = primINeg i} (λ _ _ → g i1) a has type A

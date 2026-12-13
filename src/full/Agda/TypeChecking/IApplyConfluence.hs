@@ -26,6 +26,7 @@ import Agda.TypeChecking.Monad
 import Agda.TypeChecking.Pretty
 import Agda.TypeChecking.Records
 import Agda.TypeChecking.Reduce
+import Agda.TypeChecking.Rewriting (useContextRews)
 import Agda.TypeChecking.Rules.LHS (buildLHSSubstitutions)
 import Agda.TypeChecking.Telescope.Path
 import Agda.TypeChecking.Telescope
@@ -33,6 +34,7 @@ import Agda.TypeChecking.Conversion.Errors
 import Agda.TypeChecking.Conversion
 import Agda.TypeChecking.Substitute
 
+import Agda.Utils.Function (applyWhenM)
 import Agda.Utils.Monad
 import Agda.Utils.Null
 import Agda.Utils.Maybe
@@ -147,8 +149,14 @@ checkIApplyConfluence f cl = case cl of
                 -- instead of presenting a mysterious error.
                 traceCall why (compareTerm cmp ty u v `catchError` maybeDropCall)
 
+            -- Use the local rewrite rules of clCxt, the context of the
+            -- clause.  The rules that clSub carries over can be wrong:
+            -- clSub is not right for a with-function, nor for a function
+            -- of a where block whose parent clause has refined the module
+            -- parameters, as a face pattern does.
             updateContext clSub (const clCxt) $
-              compareTermOnFace' k CmpEq phi trhs lhs body
+              applyWhenM localRewritingOption useContextRews $
+                compareTermOnFace' k CmpEq phi trhs lhs body
 
 -- | current context is of the form Γ.Δ
 unifyElims :: Args

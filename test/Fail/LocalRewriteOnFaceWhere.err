@@ -1,0 +1,7 @@
+LocalRewriteOnFaceWhere.agda:22.5-10: error: [UnequalTerms]
+The terms
+  g i0
+and
+  a
+are not equal at type A
+when checking the definition of aux

@@ -65,6 +65,7 @@ import Agda.TypeChecking.Datatypes
 import Agda.TypeChecking.Monad
 import Agda.TypeChecking.Free
 import Agda.TypeChecking.Conversion
+import Agda.TypeChecking.Conversion.Pure (pureEqualTerm)
 import qualified Agda.TypeChecking.Positivity.Occurrence as Pos
 import Agda.TypeChecking.Pretty
 import Agda.TypeChecking.Reduce
@@ -76,6 +77,7 @@ import Agda.TypeChecking.Rewriting.NonLinPattern
 import Agda.TypeChecking.Warnings
 
 import Agda.Utils.Functor
+import Agda.Utils.Lens
 import Agda.Utils.List
 import Agda.Utils.Maybe
 import Agda.Utils.Monad
@@ -501,6 +503,81 @@ checkRewConstraint
   eq@(LocalEquation {lEqContext = g, lEqLHS = l, lEqRHS = r, lEqType = t}) = do
   c <- viewTC eCall
   traceCall (CheckLocalRewriteConstraint eq c) $ addContext g $ equalTerm t l r
+
+-- | Does the substitution out of the given context send a variable of one of
+--   its local rewrite rules to a term that is not a variable?
+--   A checkpoint cannot carry the rule along such a substitution
+--   (see 'applySubstLocalRewrite').
+invalidatesRew :: Substitution -> Context -> Bool
+invalidatesRew sub = or . cxWithIndex \ k e ->
+  case rewDomRew =<< rewDom (ctxEntryDom e) of
+    Just rew -> isNothing $ applySubstLocalRewrite (dropS (k + 1) sub) rew
+    Nothing  -> False
+
+-- | Check again the local rewrite rules of a context in which a substitution
+--   has invalidated a rule (see 'invalidRew').  From the first such rule on,
+--   each rule is built again from its equation, in the context before its
+--   entry, as when the entry was declared.  Later rules are built again too,
+--   since the earlier ones may now reduce their left-hand sides.
+--   An entry stops being a rewrite rule if its equation already holds, or if
+--   the equation no longer gives a legal rule.
+rebuildInvalidRews :: Context -> TCM Context
+rebuildInvalidRews cxt
+  | any (invalidRew . ctxEntryDom) cxt =
+      inTopContext $ go False CxEmpty $ reverse $ cxEntries cxt
+  | otherwise = return cxt
+  where
+    -- The flag says whether an earlier entry had an invalidated rule.
+    go :: Bool -> Context -> [ContextEntry] -> TCM Context
+    go _     acc []                = return acc
+    go stale acc (CtxVar x a : es) = do
+      let stale' = stale || invalidRew a
+      a <- if stale' then rebuild acc x a else return a
+      addCtx x a $ go stale' (CxExtendVar x a acc) es
+
+    rebuild :: Context -> Name -> Dom Type -> TCM (Dom Type)
+    rebuild acc x a = case rewDom a of
+      Nothing             -> return a
+      Just (RewDom eq _) -> do
+        reportSDoc "rewriting" 30 $
+          "Checking local rewrite rule again: " <+> prettyTCM eq
+        -- An equation such as @f i ≡ f i1@ holds on the face @i = i1@.
+        -- As a rule there, it would be @f i1 ↦ f i1@, which loops.
+        rew <- ifM (holds eq) (return Nothing) $
+          checkLocalRewriteRule (LocalRewrite acc (Just x) (unDom a)) eq
+        return $ a & dRew .~ fmap (RewDom eq . Just) rew
+
+    holds :: LocalEquation -> TCM Bool
+    holds (LocalEquation gamma lhs rhs b) =
+      addContext gamma $ pureEqualTerm b lhs rhs
+
+-- | Run a computation with the local rewrite rules of the current context,
+--   and no others.
+useContextRews :: TCM a -> TCM a
+useContextRews ret = do
+  cxt <- getContext
+  let weaken k rew = fromMaybe __IMPOSSIBLE__ $
+        applySubstLocalRewrite (raiseS (k + 1) :: Substitution) rew
+      rews = catMaybes $ cxWithIndex
+        (\ k e -> weaken k <$> (rewDomRew =<< rewDom (ctxEntryDom e))) cxt
+  -- The rule of the innermost entry is added last, as by 'addCtx'.
+  locallyTC eLocalRewriteRules (const empty) $
+    foldl (flip addLocalRewrite) ret rews
+
+-- | @updateContextRew old sub new@ is @updateContext sub (const new)@ for a
+--   substitution @sub@ out of the context @old@ that need not rename the
+--   variables of the local rewrite rules of @old@.  One example is a face
+--   map, which sends interval variables to @i0@ or @i1@.
+--
+--   If @sub@ invalidates a rule of @old@, the rules in force are those of
+--   @new@, checked again where @sub@ invalidated them.
+updateContextRew :: Context -> Substitution -> Context -> TCM a -> TCM a
+updateContextRew old sub new ret =
+  ifNotM (localRewritingOption `and2M` pure (invalidatesRew sub old))
+    {-then-} (updateContext sub (const new) ret)
+    {-else-} do
+      new <- rebuildInvalidRews new
+      updateContext sub (const new) $ useContextRews ret
 
 -- | @rewriteWith t f es rew@ where @f : t@
 --   tries to rewrite @f es@ with @rew@, returning the reduct if successful.

@@ -61,6 +61,7 @@ import Agda.TypeChecking.Patterns.Abstract
 import Agda.TypeChecking.Pretty
 import Agda.TypeChecking.Records hiding (getRecordConstructor)
 import Agda.TypeChecking.Reduce
+import Agda.TypeChecking.Rewriting (updateContextRew)
 import Agda.TypeChecking.Sort
 import Agda.TypeChecking.Substitute
 import Agda.TypeChecking.Telescope
@@ -832,7 +833,9 @@ checkLeftHandSide call lhsRng f ps a withSub' strippedPats =
 
         newCxt <- computeLHSContext vars delta
 
-        updateContext paramSub (const newCxt) $ do
+        -- A face pattern can make paramSub fix a variable of a local rewrite
+        -- rule of cxt.
+        updateContextRew cxt paramSub newCxt $ do
 
           reportSDoc "tc.lhs.top" 10 $ "bound pattern variables"
           reportSDoc "tc.lhs.top" 60 $ nest 2 $ "context = " <+> (pretty =<< getContextTelescope)

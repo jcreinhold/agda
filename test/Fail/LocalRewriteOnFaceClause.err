@@ -1,0 +1,7 @@
+LocalRewriteOnFaceClause.agda:19.22-23: error: [UnequalTerms]
+The terms
+  a
+and
+  g i0
+are not equal at type A
+when checking that the expression λ _ → a has type g i0 ≡ a

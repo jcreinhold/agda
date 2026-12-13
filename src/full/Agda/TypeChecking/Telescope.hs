@@ -452,11 +452,14 @@ telViewUpTo' n p t = do
         underAbstractionAbs (dropInvalidRew a) b $
           \b -> telViewUpTo' (n - 1) p b
     _ -> return $ TelV EmptyTel t
-  where
-    -- We drop invalidated local rewrite rules
-    -- Note that the returned telescope might still contain invalidated
-    -- rewrite rules so adding the telescope to the context might fail
-    dropInvalidRew a = if invalidRew a then a & dRew .~ Nothing else a
+
+-- | Drop an invalidated local rewrite rule from a domain, so that the domain
+--   can be added to the context.
+--   Note that a telescope returned by 'telViewUpTo'' or
+--   'telViewUpToPathBoundary'' might still contain invalidated rewrite rules
+--   so adding the telescope to the context might fail.
+dropInvalidRew :: Dom a -> Dom a
+dropInvalidRew a = if invalidRew a then a & dRew .~ Nothing else a
 
 -- | Returns Nothing if there are invalidated local rewrite rules present in
 --   the telescope
@@ -551,7 +554,7 @@ telViewUpToPathBoundary' n t = if n == 0 then done t else do
   where
     done t      = return (TelV EmptyTel t, empty)
     recurse a b = first (absV a (absName b)) <$> do
-      underAbstractionAbs a b $ \b -> telViewUpToPathBoundary' (n - 1) b
+      underAbstractionAbs (dropInvalidRew a) b $ \b -> telViewUpToPathBoundary' (n - 1) b
     addEndPoints xy (telv@(TelV tel _), Boundary cs) =
       let !s = size tel - 1
       in (telv, Boundary $ (s, raise (size tel) xy) : cs)

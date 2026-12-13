@@ -30,6 +30,7 @@ import Agda.TypeChecking.MetaVars
 import Agda.TypeChecking.MetaVars.Occurs (killArgs,PruneResult(..),rigidVarsNotContainedIn)
 import Agda.TypeChecking.Names
 import Agda.TypeChecking.Reduce
+import {-# SOURCE #-} Agda.TypeChecking.Rewriting (updateContextRew)
 import Agda.TypeChecking.Substitute
 import qualified Agda.TypeChecking.SyntacticEquality as SynEq
 import Agda.TypeChecking.Telescope
@@ -2237,7 +2238,8 @@ forallFaceMaps t kb k = do
            ]
     (cxt',sigma) <- substContextN cxt xs
     resolved <- forM xs (\ (i,t) -> (,) <$> lookupBV i <*> return (applySubst sigma t))
-    updateContext sigma (const cxt') $
+    -- sigma is not a renaming: it may fix variables of local rewrite rules.
+    updateContextRew cxt sigma cxt' $
       addBindings resolved $ do
         cl <- buildClosure ()
         tel <- getContextTelescope

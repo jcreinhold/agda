@@ -8,3 +8,4 @@ import Agda.TypeChecking.Monad.Base
 verifyBuiltinRewrite :: QName -> TCM ()
 rewrite :: Blocked_ -> (Elims -> Term) -> RewriteRules -> Elims -> ReduceM (Reduced (Blocked Term) Term)
 checkRewConstraint :: LocalEquation -> TCM ()
+updateContextRew :: Context -> Substitution -> Context -> TCM a -> TCM a
