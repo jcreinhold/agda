@@ -1,0 +1,7 @@
+LocalRewriteWithAbstractionGoal.agda:23.17-18: error: [UnequalTerms]
+The terms
+  true
+and
+  false
+are not equal at type Bool
+when checking that the expression p has type f x ≡ false

@@ -1,0 +1,13 @@
+LocalRewriteWithAbstractionIllTyped.agda:24.3-14: error: [UnequalTerms]
+The terms
+  true
+and
+  f w
+are not equal at type Bool
+when checking that the type
+(f g : Bool → Bool) (y : Bool) (w : Bool)
+(@rewrite p : f (g y) ≡ true) (P : (b : Bool) → f b ≡ true → Set)
+(q : P w p) (z : Bool) →
+Bool
+of the generated with function is well-formed
+(https://agda.readthedocs.io/en/v2.10.0/language/with-abstraction.html#ill-typed-with-abstractions)

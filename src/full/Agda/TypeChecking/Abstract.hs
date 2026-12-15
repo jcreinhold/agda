@@ -11,6 +11,7 @@ import Control.Monad.Except
 
 import Data.Function ( on )
 import qualified Data.HashMap.Strict as HMap
+import Data.Maybe ( isJust )
 
 import Agda.Syntax.Common
 import Agda.Syntax.Position ( Range )
@@ -200,12 +201,26 @@ abstractTerm a u@Con{} b v = do
                       , nest 2 $ sep [ prettyTCM v <+> ":", nest 2 $ prettyTCM b ] ]
                 return v
 
+  -- We do not abstract in the domain of a local rewrite rule (see the
+  -- 'AbsTerm' instance of 'Dom').  When we come back to such a function
+  -- type, @abstr@ has been through the type of its domain, so we put @u@
+  -- back there.
+  let keepRewDom _ = \case
+        Pi dom b | isJust (rewDom dom) -> do
+          m <- getContextSize
+          let k    = m - n
+              h    = Def hole $! raise k args
+              keep = subst 0 (raise k u) . absTerm 0 h
+          return $ Pi (keep <$> dom) b
+        v -> return v
+
   -- #2763: This can fail if the user is with-abstracting incorrectly (for
   -- instance, abstracting over a first component of a sigma without also
   -- abstracting the second component). In this case we skip abstraction
   -- altogether and let the type check of the final with-function type produce
   -- the error message.
-  res <- catchError_ (withFrozenMetas $ checkInternal' (defaultAction { preAction = abstr }) v CmpLeq b) $ \ err -> do
+  let action = defaultAction { preAction = abstr, postAction = keepRewDom }
+  res <- catchError_ (withFrozenMetas $ checkInternal' action v CmpLeq b) $ \ err -> do
         reportSDoc "tc.abstract.ill-typed" 40 $
           "Skipping typed abstraction over ill-typed term" <?> (prettyTCM v <?> (":" <+> prettyTCM b))
         return v
@@ -279,8 +294,23 @@ instance AbsTerm a => AbsTerm (Elim' a) where
 instance AbsTerm a => AbsTerm (Arg a) where
   absTerm j = fmap . absTerm j
 
-instance AbsTerm a => AbsTerm (Dom a) where
-  absTerm j = fmap . absTerm j
+-- | We do not abstract in the domain of a local rewrite rule, neither in the
+--   rule nor in the type of its argument: we only make room for the new
+--   variable.
+--
+--   We check the clauses of a with-function under the rules of the parent
+--   clause, so the type of the with-function must state these same rules.
+--   A rule with the new variable in place of the with-expression would be
+--   another rule.  The type stays in step with its rule: 'Free' looks at
+--   the type and not at the rule, and the functions of a module take the
+--   argument at the type the module gave it.
+--
+--   Note that 'fmap' changes the type of a domain only.  It would leave the
+--   rule with its old de Bruijn indices, each one too low by one from @j@ on.
+instance (TermSubst a, AbsTerm a) => AbsTerm (Dom a) where
+  absTerm j u dom
+    | isJust (rewDom dom) = raiseFrom j 1 dom
+    | otherwise           = absTerm j u <$> dom
 
 instance AbsTerm a => AbsTerm [a] where
   absTerm j u as = map' (absTerm j u) as
