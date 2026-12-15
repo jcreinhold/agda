@@ -14,7 +14,7 @@ module Agda.TypeChecking.Primitive.Cubical.Base
   , combineSys, combineSys'
   , fiber, hfill
   , decomposeInterval', decomposeInterval
-  , reduce2Lam
+  , reduce2Lam, reduceBodyB'
   , isCubicalSubtype
   )
   where
@@ -392,6 +392,14 @@ reduce2Lam t = do
   where
     lam2Abs rel (Lam _ t) = absBody t <$ t
     lam2Abs rel t         = Abs "y" (raise 1 t `apply` [setRelevance rel $ argN $ var 0])
+
+-- | Reduce the body of a binder in the binder's own context.  Reduction
+--   may use rules that depend on the context (local rewrite rules, the
+--   rules of a face), so it must see the binder.  Like 'absBody', the
+--   result lives under the binder.
+reduceBodyB' :: Abs Term -> ReduceM (Blocked Term)
+reduceBodyB' b@Abs{}     = underAbstraction_ b reduceB'
+reduceBodyB' (NoAbs _ v) = raise 1 <$> reduceB' v
 
 -- | Are we looking at an application of the 'Sub' type? If so, return:
 -- * The type we're an extension of

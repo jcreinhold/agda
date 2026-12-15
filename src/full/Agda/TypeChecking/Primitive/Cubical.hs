@@ -464,7 +464,7 @@ primTransHComp cmd ts nelims = do
     -- Reduce the type whose Kan operations we're composing over:
     sbA <- reduceB' bA
     t <- case unArg <$> ignoreBlocking sbA of
-      IsFam (Lam _ t) -> Just . fmap IsFam <$> reduceB' (absBody t)
+      IsFam (Lam _ t) -> Just . fmap IsFam <$> reduceBodyB' t
       IsFam _         -> pure Nothing
       IsNot t         -> pure . Just . fmap IsNot $ (t <$ sbA)
 
