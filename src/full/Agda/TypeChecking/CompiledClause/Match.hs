@@ -210,7 +210,7 @@ match' [] = {- new line here since __IMPOSSIBLE__ does not like the ' in match' 
     if f `elem` pds
     then return (NoReduction $ NotBlocked (MissingClauses f) [])
     else do
-      ifM anyRewritingOption
+      ifM anyRulesInForce
       {-then-} (return (NoReduction $ NotBlocked ReallyNotBlocked [])) -- See #5396
       {-else-} $ traceSLn "impossible" 10
         ("Incomplete pattern matching when applying " ++! prettyShow f)

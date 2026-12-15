@@ -68,6 +68,9 @@ import GHC.IORef (IORef(..))
 import GHC.STRef (STRef(..))
 
 import System.IO (hFlush, stdout)
+import System.IO.Unsafe (unsafePerformIO)
+import System.Environment (lookupEnv)
+import qualified Debug.Trace as DebugTrace
 import System.Directory
 
 import Agda.Benchmarking (Benchmark, Phase)
@@ -4326,6 +4329,10 @@ data TCContext = TCContext {
     -- ^ Checkpoints track the evolution of the context as we go
     -- under binders or refine it by pattern matching.
   , envLocalRewriteRules :: LocalRewriteRuleMap
+  , envFaceRules         :: LocalRewriteRuleMap
+    -- ^ PROTOTYPE (context-aware faces).  The atoms that the faces we
+    --   compare on assume, as ground rewrite rules @a ↦ i1@ or @a ↦ i0@.
+    --   Kept apart from the user's local rewrite rules.
   , envCheckpoints       :: Map CheckpointId Substitution
     -- ^ Keeps the substitution from each previous checkpoint to
     --   the current context.
@@ -4608,6 +4615,7 @@ initTCContext = TCContext {
   , envCurrentCheckpoint   = 0
   , envCheckpoints         = Map.singleton 0 IdS
   , envLocalRewriteRules   = empty
+  , envFaceRules           = empty
   , envAppDef              = Nothing
   }
 
@@ -4850,6 +4858,11 @@ eCurrentCheckpoint = \f e ->
 eLocalRewriteRules :: Lens' TCEnv LocalRewriteRuleMap
 eLocalRewriteRules = \f e ->
   f (envLocalRewriteRules $ envTCContext e) <&> \ x -> e {envTCContext = (envTCContext e){ envLocalRewriteRules = x }}
+
+{-# INLINE eFaceRules #-}
+eFaceRules :: Lens' TCEnv LocalRewriteRuleMap
+eFaceRules = \f e ->
+  f (envFaceRules $ envTCContext e) <&> \ x -> e {envTCContext = (envTCContext e){ envFaceRules = x }}
 
 {-# INLINE eCheckpoints #-}
 eCheckpoints :: Lens' TCEnv (Map CheckpointId Substitution)
@@ -6652,6 +6665,36 @@ asksTC f = f <$> askTC
 {-# INLINE viewTC #-}
 viewTC :: MonadTCEnv m => Lens' TCEnv a -> m a
 viewTC l = asksTC (^. l)
+
+-- PROTOTYPE (context-aware faces).
+-- | Does a face we compare on assume an atom?
+faceRulesInForce :: MonadTCEnv m => m Bool
+faceRulesInForce = not . null <$> viewTC eFaceRules
+{-# INLINE faceRulesInForce #-}
+
+-- | Are local rewrite rules in force: the user's, or those of a face?
+localRulesInForce :: (HasOptions m, MonadTCEnv m) => m Bool
+localRulesInForce = faceRulesInForce >>= \case
+  True  -> pure True
+  False -> localRewritingOption
+{-# INLINE localRulesInForce #-}
+
+-- | Are any rewrite rules in force: global, local, or those of a face?
+anyRulesInForce :: (HasOptions m, MonadTCEnv m) => m Bool
+anyRulesInForce = faceRulesInForce >>= \case
+  True  -> pure True
+  False -> anyRewritingOption
+{-# INLINE anyRulesInForce #-}
+
+{-# NOINLINE faceTraceOn #-}
+faceTraceOn :: Bool
+faceTraceOn = unsafePerformIO (isJust <$> lookupEnv "AGDA_FACE_TRACE")
+
+-- | Count events of the prototype on stderr, if AGDA_FACE_TRACE is set.
+faceTrace :: Applicative m => String -> m ()
+faceTrace s
+  | faceTraceOn = DebugTrace.trace ("FACE-TRACE " ++ s) (pure ())
+  | otherwise   = pure ()
 
 {-# INLINE locallyTC #-}
 -- | Modify the lens-indicated part of the @TCEnv@ in a subcomputation.

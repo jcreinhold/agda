@@ -47,7 +47,8 @@ instance MonadAddContext ReduceM where
     localTC (  over' eContext f
              . set eCurrentCheckpoint chkpt
              . over eCheckpoints (Map.insert chkpt IdS . fmap (applySubst rho))
-             . over eLocalRewriteRules (updateLocalRewriteHeads rho))
+             . over eLocalRewriteRules (updateLocalRewriteHeads rho)
+             . over eFaceRules (updateFaceRuleHeads rho))
             ret
 
   addLocalRewrite = defaultAddLocalRewrite

@@ -18,6 +18,7 @@ import Data.IntMap (IntMap)
 
 -- import qualified Data.List   as List
 import qualified Data.IntMap as IntMap
+import qualified Data.HashMap.Strict as HMap
 import qualified Data.Set    as Set
 
 import Agda.Syntax.Common
@@ -34,7 +35,7 @@ import Agda.TypeChecking.Substitute
 import qualified Agda.TypeChecking.SyntacticEquality as SynEq
 import Agda.TypeChecking.Telescope
 import Agda.TypeChecking.Constraints
-import Agda.TypeChecking.Conversion.Pure (pureCompareAs, runPureConversion)
+import Agda.TypeChecking.Conversion.Pure (pureCompareAs, pureConversion, runPureConversion)
 import Agda.TypeChecking.Forcing (isForced, nextIsForced)
 import Agda.TypeChecking.Free
 import Agda.TypeChecking.Free.Reduce (forceNonDepSort, IsFree (..))
@@ -534,14 +535,22 @@ compareTerm' !cmp !a !m !n =
     -- disjunct of φ.  A disjunct without variables, such as f i, gives
     -- the identity substitution, and so this same problem again (issue
     -- #5955).  If φ has such a disjunct, we compare m and n without η.
+    --
+    -- PROTOTYPE (context-aware faces).  A face now also assumes its
+    -- neutral atoms, so on each face φ should reduce to i1, and the
+    -- type to its T-part.  Where it does not (an atom that could not
+    -- be assumed), we compare without η on that face.
     cmpGlued :: Term -> Type -> Term -> Term -> TCM () -> TCM ()
     cmpGlued phi a' m n cmpUnglued = do
-      faces <- decomposeInterval phi
-      if any (IntMap.null . fst) faces
-        then compareAtom cmp (AsTermsOf a') m n
-        else do
-          compareTermOnFace cmp phi a' m n
-          cmpUnglued
+      compareTermOnFace' onFace cmp phi a' m n
+      cmpUnglued
+      where
+        onFace alpha cmp ty u v = do
+          iview <- intervalView'
+          phi'  <- reduce $ applySubst alpha phi
+          case iview phi' of
+            IOne -> compareTerm cmp ty u v
+            _    -> faceTrace "stuck" >> compareAtom cmp (AsTermsOf ty) u v
 
 compareAtomDir :: CompareDirection -> CompareAs -> Term -> Term -> TCM ()
 compareAtomDir dir a = dirToCmp (`compareAtom` a) dir
@@ -2216,7 +2225,18 @@ equalSort s1 s2 = do
 forallFaceMaps :: Term -> (IntMap Bool -> Blocker -> Term -> TCM a)
                -> (IntMap Bool -> Substitution -> TCM a)
                -> TCM [a]
-forallFaceMaps t kb k = do
+forallFaceMaps = forallFaceMaps' False
+
+-- PROTOTYPE (context-aware faces).
+-- | Like 'forallFaceMaps'.  If the flag is set, the continuation also
+--   runs under the neutral atoms of each face: an atom @a@ that the face
+--   sets to @i1@ (or @i0@) becomes the local rewrite rule @a ↦ i1@
+--   (@a ↦ i0@).  A face that contradicts the atoms assumed so far is
+--   empty; the continuation does not run on it.
+forallFaceMaps' :: Bool -> Term -> (IntMap Bool -> Blocker -> Term -> TCM a)
+               -> (IntMap Bool -> Substitution -> TCM a)
+               -> TCM [a]
+forallFaceMaps' assume t kb k = do
   reportSDoc "conv.forall" 20 $
       fsep ["forallFaceMaps"
            , prettyTCM t
@@ -2226,8 +2246,11 @@ forallFaceMaps t kb k = do
     io <- primIOne
     iz <- primIZero
     return (\b -> if b then io else iz)
-  forM as $ \ (ms,ts) -> do
-   ifBlockeds ts (kb ms) $ \ _ _ -> do
+  -- The literals that the enclosing faces assume.  The substitution
+  -- below may change them, so we assume them afresh on each face.
+  outer <- if assume then faceLiterals else return []
+  fmap catMaybes $ forM as $ \ (ms,ts) -> do
+   ifBlockeds ts (\ b u -> Just <$> kb ms b u) $ \ _ psi -> either (\ b -> Just <$> kb ms b psi) return =<< do
     let xs = map' (second boolToI) $ IntMap.toAscList ms
     cxt <- getContext
     reportSDoc "conv.forall" 20 $
@@ -2252,7 +2275,33 @@ forallFaceMaps t kb k = do
           , prettyTCM m
           , prettyTCM sub
           ]
-        cutConversionErrors $ k ms sigma
+        let run  = cutConversionErrors $ k ms sigma
+            lits = if assume then applySubst sigma (outer ++ ts) else []
+        if | null lits -> Right . Just <$> run
+           -- We are inside the check of an enclosing face, so already in
+           -- pure conversion: assume its literals again, and ours.
+           | not (null outer) -> do
+               faceTrace "reassume"
+               Right <$> dropFaceRules (assumeLiterals lits run)
+           -- The face has atoms.  Ask whether the terms agree on the
+           -- face, which assumes its atoms.  The question is pure: it
+           -- solves no meta and adds no constraint, so nothing leaves
+           -- the face but its answer.  If the answer waits on a meta,
+           -- so does the face.  If the answer is no, compare as before,
+           -- without the atoms: that reports the error.
+           | otherwise -> do
+               faceTrace "ask"
+               ans <- pureConversion
+                        (pure $ Left Nothing)
+                        (pure . Left . Just)
+                        (\ _ -> pure $ Right ())
+                        (assumeLiterals lits run)
+               case ans of
+                 Right ()       -> Right Nothing <$ faceTrace "ask-yes"
+                 Left (Just b)
+                   | b /= alwaysUnblock -> Left b <$ faceTrace "ask-blocked"
+                   | otherwise  -> faceTrace "ask-impure" >> Right . Just <$> run
+                 Left Nothing   -> faceTrace "ask-no" >> Right . Just <$> run
   where
     -- TODO Andrea: inefficient because we try to reduce the ts which we know are in whnf
     ifBlockeds ts blocked unblocked = do
@@ -2288,6 +2337,71 @@ forallFaceMaps t kb k = do
       let e = applySubst sigma x
       return (CxExtend e c, liftS 1 sigma)
     substContext i t (CxExtend x xs) = __IMPOSSIBLE__
+
+-- PROTOTYPE (context-aware faces).
+-- | The literals (atoms and negated atoms) that the face rules of the
+--   environment assume, as terms of the current context.
+faceLiterals :: TCM [Term]
+faceLiterals = do
+  iview <- intervalView'
+  neg   <- primINeg
+  LocalRewriteRuleMap ds vs <- viewTC eFaceRules
+  let unP = \case { PTerm v -> v; _ -> __IMPOSSIBLE__ }
+  forM (concat (HMap.elems ds) ++ concat (IntMap.elems vs)) $
+    \ (OpenThing cp _ _ (RewriteRule _ h ps rhs _)) -> do
+      sub <- checkpointSubstitution cp
+      let es = map (fmap unP) ps
+          a  = applySubst sub $ case h of
+                 RewVarHead x -> Var x es
+                 RewDefHead f -> Def f es
+      return $ case iview rhs of
+        IOne  -> a
+        IZero -> neg `apply` [argN a]
+        _     -> __IMPOSSIBLE__
+
+-- | Run a computation without the face rules of the environment.
+--   The user's local rewrite rules stay.
+dropFaceRules :: TCM a -> TCM a
+dropFaceRules = locallyTC eFaceRules (const $ LocalRewriteRuleMap HMap.empty IntMap.empty)
+
+-- | Assume literals of the interval, and run the continuation, unless
+--   the literals contradict each other.
+--
+--   A literal is a neutral atom @a@ or its negation.  We reduce it
+--   under the rules added so far.  If it is now @i1@ there is nothing to
+--   assume; if it is @i0@ the face is empty.  Otherwise we add the rule
+--   @a ↦ i1@ (or @a ↦ i0@), whose arguments match modulo conversion.
+--   A literal that is none of these is not assumed, which is sound: the
+--   continuation then runs with fewer equations.
+assumeLiterals :: [Term] -> TCM a -> TCM (Maybe a)
+assumeLiterals []       k = Just <$> k
+assumeLiterals (t : ts) k = do
+  t     <- reduce t
+  iview <- intervalView'
+  io    <- primIOne
+  iz    <- primIZero
+  iTy   <- primIntervalType
+  let rule rhs = \case
+        Var x es -> Just $ RewriteRule EmptyTel (RewVarHead x) (map (fmap PTerm) es) rhs iTy
+        Def f es -> Just $ RewriteRule EmptyTel (RewDefHead f) (map (fmap PTerm) es) rhs iTy
+        _        -> Nothing
+      add r = do
+        reportSDoc "conv.forall" 20 $ "assuming face literal" <+> prettyTCM t
+        faceTrace "rule"
+        -- A face assumes its atoms only inside pure conversion, which
+        -- changes neither metas nor constraints.
+        unlessM (viewTC ePureConversion) __IMPOSSIBLE__
+        addFaceRule r $ assumeLiterals ts k
+  case iview t of
+    IOne     -> assumeLiterals ts k
+    IZero    -> Nothing <$ faceTrace "empty"
+    IMin x y -> assumeLiterals (unArg x : unArg y : ts) k
+    OTerm a
+      | Just r <- rule io a -> add r
+    INeg x
+      | OTerm a <- iview (unArg x)
+      , Just r  <- rule iz a -> add r
+    _        -> faceTrace "skip" >> assumeLiterals ts k
 
 compareInterval :: Comparison -> Type -> Term -> Term -> TCM ()
 compareInterval cmp i t u = do
@@ -2373,7 +2487,7 @@ compareTermOnFace' k cmp phi ty u v = do
   whenProfile Profile.Conversion $ tick "compare at face type"
 
   phi <- reduce phi
-  _ <- forallFaceMaps phi postponed $ \ faces alpha ->
+  _ <- forallFaceMaps' True phi postponed $ \ faces alpha ->
     k alpha cmp (applySubst alpha ty) (applySubst alpha u) (applySubst alpha v)
   return ()
  where

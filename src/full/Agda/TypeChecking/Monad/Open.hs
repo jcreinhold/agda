@@ -4,6 +4,7 @@ module Agda.TypeChecking.Monad.Open
         , getOpen
         , tryGetOpen
         , tryGetOpenRew
+        , tryGetOpenRewMaybe
         , isClosed
         ) where
 
@@ -51,6 +52,13 @@ tryGetOpenRew fallback (OpenThing cp _ _ rew) = do
   case applySubstLocalRewrite sub rew of
     Nothing   -> fallback sub
     Just rew' -> return rew'
+
+-- | PROTOTYPE (context-aware faces).  Like 'tryGetOpenRew', but gives
+--   'Nothing' if the rule does not survive the substitution.
+tryGetOpenRewMaybe :: (MonadTCEnv m) => Open RewriteRule -> m (Maybe RewriteRule)
+tryGetOpenRewMaybe (OpenThing cp _ _ rew) = do
+  sub <- checkpointSubstitution cp
+  return $ applySubstLocalRewrite sub rew
 
 -- | Extract the value from an open term. If the checkpoint is no longer in scope use the provided
 --   function to pull the object to the most recent common checkpoint. The function is given the

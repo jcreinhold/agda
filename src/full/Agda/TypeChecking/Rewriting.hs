@@ -50,6 +50,8 @@ import Control.Monad.Trans.Maybe ( MaybeT(..), runMaybeT )
 import Data.Either (partitionEithers)
 import Data.Foldable (toList)
 import qualified Data.List as List
+import qualified Data.IntMap as IntMap
+import qualified Data.HashMap.Strict as HMap
 import Data.Set (Set)
 import qualified Data.Set as Set
 
@@ -502,6 +504,32 @@ checkRewConstraint
   c <- viewTC eCall
   traceCall (CheckLocalRewriteConstraint eq c) $ addContext g $ equalTerm t l r
 
+-- | PROTOTYPE (context-aware faces).  Run a computation without one
+--   face rule.  While the matcher decides whether a face rule applies,
+--   that rule is not in force: a rule must not help to decide its own
+--   match.  Otherwise an atom that holds its own head, such as
+--   @f (f i)@, makes the matcher ask the same question for ever.  Each
+--   nested match runs with one rule fewer, so the nesting is at most
+--   the number of face rules.
+withoutFaceRule :: RewriteRule -> ReduceM a -> ReduceM a
+withoutFaceRule rew ret = do
+  faceMap <- viewTC eFaceRules
+  if null faceMap then ret else do
+    let lhs r   = traverse (traverse (\case { PTerm v -> Just v; _ -> Nothing })) (rewPats r)
+        mine    = lhs rew
+        other o = tryGetOpenRewMaybe o <&> \case
+          Just r | isJust mine, lhs r == mine -> False
+          _                                   -> True
+    case rewHead rew of
+      RewVarHead x -> do
+        rs <- filterM other $ IntMap.findWithDefault [] x (varHeadedRews faceMap)
+        locallyTC (eFaceRules . lrewsVarHeaded)
+          (if null rs then IntMap.delete x else IntMap.insert x rs) ret
+      RewDefHead f -> do
+        rs <- filterM other $ HMap.lookupDefault [] f (defHeadedRews faceMap)
+        locallyTC (eFaceRules . lrewsDefHeaded)
+          (if null rs then HMap.delete f else HMap.insert f rs) ret
+
 -- | @rewriteWith t f es rew@ where @f : t@
 --   tries to rewrite @f es@ with @rew@, returning the reduct if successful.
 rewriteWith :: Type
@@ -520,7 +548,7 @@ rewriteWith t hd rew@(RewriteRule gamma _ ps rhs b) es = do
     , " having head " <+> (text . show) (hd []) <+> " of type " <+> (text . show) t
     , " with rule " <+> (text . show) rew
     ]) $ do
-  result <- nonLinMatch gamma (t,hd) ps es
+  result <- withoutFaceRule rew $ nonLinMatch gamma (t,hd) ps es
   case result of
     Left block -> traceSDoc "rewriting.rewrite" 50 "}" $
       return $ Left $ block $> hd es -- TODO: remember reductions
@@ -538,7 +566,7 @@ rewrite ::
      Blocked_ -> (Elims -> Term) -> RewriteRules -> Elims
   -> ReduceM (Reduced (Blocked Term) Term)
 rewrite block hd rules es = do
-  rewritingAllowed <- anyRewritingOption
+  rewritingAllowed <- anyRulesInForce
   if (rewritingAllowed && not (null rules)) then do
     (_ , t) <- fromMaybe __IMPOSSIBLE__ <$> getLocalHeadType (hd [])
     loop block t rules es

@@ -1065,7 +1065,7 @@ justTheRule (GlobalRewriteRule _ g q ps rhs t isClause _)
 getAllRewriteRulesForDefHead :: (HasConstInfo m, ReadTCState m) => QName -> m RewriteRules
 getAllRewriteRulesForDefHead f = do
   globals <- catMaybes . fmap justTheRule <$> (instantiateRewriteRules =<< getGlobalRewriteRulesFor f)
-  localRewritingOption >>= \case
+  localRulesInForce >>= \case
     True  -> do locals <- getLocalRewriteRulesFor (RewDefHead f)
                 pure $! globals ++! locals
     False -> pure globals
@@ -1082,7 +1082,7 @@ rewUsesCopatterns h =
 -- | Is this a function defined by copatterns?
 --   Accounts for local rewrite rules
 defCopatternLHS :: HasConstInfo m => QName -> Definition -> m Bool
-defCopatternLHS f d = localRewritingOption >>= \case
+defCopatternLHS f d = localRulesInForce >>= \case
   True -> do
     rewForces <- rewUsesCopatterns $ RewDefHead f
     pure $! defCopatternLHS' d || rewForces
@@ -1127,12 +1127,22 @@ defaultGetGlobalRewriteRulesFor q = ifNotM (shouldReduceDef q) (return []) $ do
 defaultGetLocalRewriteRulesFor ::
      (ReadTCState m, MonadTCEnv m, MonadDebug m, HasOptions m)
   => RewriteHead -> m RewriteRules
-defaultGetLocalRewriteRulesFor h = localRewritingOption >>= \case
-  False -> pure []
-  True  -> do
-    ifNotM (shouldReduceDef' h) (return []) $ do
-      m <- runMaybeT . lookup h =<< viewTC eLocalRewriteRules
-      pure $ fromMaybe [] m
+defaultGetLocalRewriteRulesFor h = do
+  -- PROTOTYPE (context-aware faces): the rules of a face apply without
+  -- --local-rewriting, and come first.
+  faceMap <- viewTC eFaceRules
+  face <- if null faceMap then pure [] else
+    ifNotM (shouldReduceDef' h) (return []) $
+      case lookup' h faceMap of
+        Nothing   -> pure []
+        Just rews -> catMaybes <$> traverse tryGetOpenRewMaybe rews
+  user <- localRewritingOption >>= \case
+    False -> pure []
+    True  -> do
+      ifNotM (shouldReduceDef' h) (return []) $ do
+        m <- runMaybeT . lookup h =<< viewTC eLocalRewriteRules
+        pure $ fromMaybe [] m
+  pure $ face ++ user
     where
       shouldReduceDef' (RewDefHead f) = shouldReduceDef f
       shouldReduceDef' (RewVarHead _) = pure True

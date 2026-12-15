@@ -171,6 +171,9 @@ assignTermTCM' x !tel v = do
       ]
      -- verify (new) invariants
     whenM (not <$> viewTC eAssignMetas) __IMPOSSIBLE__
+    -- PROTOTYPE (context-aware faces): no meta is instantiated while a
+    -- face assumes an atom.  Such a face is checked in pure conversion.
+    whenM faceRulesInForce __IMPOSSIBLE__
 
     whenProfile Profile.Metas $ liftTCM $ return () {-tickMax "max-open-metas" . (fromIntegral . size) =<< getOpenMetas-}
     updateMetaVarTCM x $ \ mv ->

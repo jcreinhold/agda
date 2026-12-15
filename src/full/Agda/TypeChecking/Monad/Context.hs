@@ -87,6 +87,7 @@ inTopContext cont =
         $ locallyScope scopeLocals (const [])
         $ locallyTC eLetBindings (const Map.empty)
         $ locallyTC eLocalRewriteRules (const empty)
+        $ locallyTC eFaceRules (const empty)
         $ withoutModuleCheckpoints
         $ cont
 
@@ -148,6 +149,7 @@ checkpoint sub k = do
   x <- localTC (  set eCurrentCheckpoint chkpt
                 . over eCheckpoints (Map.insert chkpt IdS . fmap (applySubst sub))
                 . over eLocalRewriteRules (updateLocalRewriteHeads sub)
+                . over eFaceRules (updateFaceRuleHeads sub)
                )
                k
 
@@ -187,6 +189,23 @@ updateLocalRewriteHeads ::
 updateLocalRewriteHeads sub = over lrewsVarHeaded (IntMap.mapKeys subHead)
   where
     subHead x = fromMaybe __IMPOSSIBLE__ $ lookupSVar sub x
+
+-- | PROTOTYPE (context-aware faces).  Like 'updateLocalRewriteHeads',
+--   but drops a rule whose head is no longer a variable.
+updateFaceRuleHeads ::
+  Substitution -> LocalRewriteRuleMap -> LocalRewriteRuleMap
+updateFaceRuleHeads sub = over lrewsVarHeaded $ \ m ->
+  IntMap.fromListWith (++) [ (y, rs) | (x, rs) <- IntMap.toList m, Just y <- [lookupSVar sub x] ]
+
+-- | PROTOTYPE (context-aware faces).  Assume an atom of a face.
+addFaceRule :: (MonadTCEnv m, ReadTCState m) => RewriteRule -> m a -> m a
+addFaceRule rew ret = do
+  rew' <- makeOpen rew
+  case rewHead rew of
+    RewVarHead x -> locallyTC (eFaceRules . lrewsVarHeaded)
+      (IntMap.insertWith mappend x [rew']) ret
+    RewDefHead f -> locallyTC (eFaceRules . lrewsDefHeaded)
+      (HMap.insertWith mappend f [rew']) ret
 
 -- | Add a module checkpoint for the provided @ModuleName@.
 {-# SPECIALIZE setModuleCheckpoint :: ModuleName -> CheckpointId -> TCM () #-}

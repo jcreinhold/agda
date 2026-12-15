@@ -227,7 +227,7 @@ sortOf t = do
           Blocked m _ -> patternViolation m
 
           -- Not IMPOSSIBLE because of possible non-confluent rewriting (see #5531)
-          _ -> ifM anyRewritingOption
+          _ -> ifM anyRulesInForce
             {-then-} (patternViolation neverUnblock)
             {-else-} __IMPOSSIBLE__
 

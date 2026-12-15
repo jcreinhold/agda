@@ -655,7 +655,7 @@ slowReduceTerm v = do
                     {- else -} done
       Pi _ _     -> done
       Lit _      -> done
-      Var x es   -> localRewritingOption >>= \case
+      Var x es   -> localRulesInForce >>= \case
                       True  -> reduceIApply (rewriteVarApp x es) es
                       False -> reduceIApply done es
       Lam _ _    -> done
